@@ -36,6 +36,20 @@ body{
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--red);outline-offset:2px}
+/* Kunden-Auswahl */
+.kwrap{position:relative}
+.kpop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:30;background:#fff;border:1.5px solid var(--line);border-radius:12px;
+  box-shadow:0 10px 24px rgba(30,20,50,.22);max-height:300px;overflow:auto;display:none;font-family:var(--sans)}
+.kpop.open{display:block}
+.kpop .kh{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);padding:8px 12px 4px}
+.kpop button{display:block;width:100%;text-align:left;border:0;background:none;padding:9px 12px;border-top:1px solid #eef1f6}
+.kpop button:hover,.kpop button.act{background:#f4f0fb}
+.kpop b{display:block;font-size:15px;color:var(--purple)}
+.kpop small{display:block;font-size:12.5px;color:var(--ink2);margin-top:1px}
+.kpop .kn{font-size:13px;color:var(--ink2);padding:10px 12px}
+.kinfo{font-family:var(--sans);font-size:13px;color:var(--ink2);margin-top:6px;display:flex;flex-wrap:wrap;gap:6px 12px}
+.kinfo a{color:var(--purple);text-decoration:none;font-weight:600}
+.kinfo:empty{display:none}
 
 /* Kopf */
 header{position:sticky;top:0;z-index:20;background:var(--purple);color:#fff;
@@ -74,6 +88,10 @@ main{max-width:980px;margin:0 auto;padding:22px 16px}
 .z-kunde{font-size:20px;font-weight:700;margin:6px 0 2px;line-height:1.2}
 .z-ort{font-size:16px;color:var(--ink2)}
 .z-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;font-family:var(--sans);font-size:12px}
+.zstd{margin-top:6px;font-family:var(--sans);font-size:13.5px;line-height:1.35;border-top:1px dashed rgba(0,0,0,.18);padding-top:5px}
+.zstd div{display:flex;justify-content:space-between;gap:8px}
+.zstd .ges{font-weight:700;border-top:1px solid rgba(0,0,0,.25);margin-top:3px;padding-top:3px}
+.zstd .sub{color:var(--ink2);font-size:12px}
 .chip{background:rgba(255,255,255,.65);border-radius:12px;padding:3px 8px;border:1px solid rgba(0,0,0,.08)}
 .chip.warn{background:#fff;color:var(--red);border-color:rgba(192,57,43,.35);font-weight:700}
 .chip.re{background:var(--purple);color:#fff;border-color:transparent}
@@ -212,7 +230,7 @@ select.f{appearance:none;-webkit-appearance:none}
 
     <fieldset><legend>Für wen</legend>
       <div class="row">
-        <div class="full"><label for="f_kunde">Kunde / Auftraggeber</label><input class="f" id="f_kunde" placeholder="z. B. Umzüge Klein"></div>
+        <div class="full kwrap"><label for="f_kunde">Kunde / Auftraggeber</label><input class="f" id="f_kunde" placeholder="Tippen oder aus Bestandskunden wählen" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="kpop" aria-expanded="false"><div class="kpop" id="kpop" role="listbox"></div><div class="kinfo" id="kinfo"></div></div>
         <div><label for="f_ansprech">Ansprechpartner</label><input class="f" id="f_ansprech"></div>
         <div><label for="f_tel">Telefon</label><input class="f" id="f_tel" type="tel" inputmode="tel"></div>
         <div class="full"><label for="f_adresse">Rechnungsanschrift</label><input class="f" id="f_adresse" placeholder="Straße Nr, PLZ Ort"></div>
@@ -284,7 +302,8 @@ select.f{appearance:none;-webkit-appearance:none}
 (() => {
 "use strict";
 const DATA_PATH = "data/auftraege.json";
-const LS = { cfg:"nz_cfg", cache:"nz_cache", dirty:"nz_dirty" };
+const KUNDEN_PATH = "data/kunden.json";
+const LS = { cfg:"nz_cfg", cache:"nz_cache", dirty:"nz_dirty", kunden:"nz_kunden", kdirty:"nz_kdirty" };
 const STATUS = [
   ["entwurf","Entwurf"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"]
 ];
@@ -304,6 +323,8 @@ let cfg = ls.get(LS.cfg, { owner:"Derg83", repo:"nitro-zettel-daten", token:"" }
 let db = ls.get(LS.cache, { version:1, auftraege:[] });
 let dirty = ls.get(LS.dirty, false);
 let remoteSha = null;
+let kdb = ls.get(LS.kunden, { version:1, kunden:[] });
+let kdirty = ls.get(LS.kdirty, false);
 let filter = "aktiv";
 let editing = null;
 
@@ -327,6 +348,21 @@ function schaetzung(a){
   const st = stunden(a)/60, satz = +a.satz || 0, fz = +a.fahrzeuge || 0, an = +a.anfahrt || 0;
   return Math.round((st*satz + fz*an)*100)/100;
 }
+function proKopf(a){
+  const m = new Map();
+  (a.gruppen||[]).forEach(g => (g.mitarbeiter||[]).forEach(x => {
+    const n = x.echtname || x.helfer || "?"; const t = Math.max(0, mins(x.beginn,x.ende) - (+x.pause_min||0));
+    m.set(n, (m.get(n)||0) + t);
+  }));
+  return [...m.entries()];
+}
+function stdBlock(a){
+  const pk = proKopf(a).filter(([,t]) => t); if(!pk.length) return "";
+  const ges = pk.reduce((s,[,t]) => s+t, 0);
+  return `<div class="zstd">${pk.map(([n,t]) => `<div><span>👷 ${esc(n)}</span><span>${num(t/60)} Std.</span></div>`).join("")}
+    <div class="ges"><span>Gesamt</span><span>${num(ges/60)} Std.</span></div>
+    ${pk.length > 1 ? `<div class="sub"><span>Ø pro Kopf</span><span>${num(ges/60/pk.length)} Std.</span></div>` : ""}</div>`;
+}
 function geld(a){ return (a.betrag !== "" && a.betrag != null) ? +a.betrag : schaetzung(a); }
 const eur = x => x.toLocaleString("de-DE",{style:"currency",currency:"EUR"});
 function stunden(a){
@@ -336,8 +372,8 @@ function stunden(a){
 /* ---------- GitHub ---------- */
 const b64enc = s => { const bytes = new TextEncoder().encode(s); let bin=""; bytes.forEach(b => bin += String.fromCharCode(b)); return btoa(bin); };
 const b64dec = s => { const bin = atob(s.replace(/\n/g,"")); const bytes = Uint8Array.from(bin, c => c.charCodeAt(0)); return new TextDecoder().decode(bytes); };
-async function gh(method, body){
-  const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${DATA_PATH}`;
+async function gh(method, body, path = DATA_PATH){
+  const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}`;
   const r = await fetch(method==="GET" ? url + "?t=" + Date.now() : url, {
     method, cache:"no-store",
     headers:{ "Authorization":"Bearer "+cfg.token, "Accept":"application/vnd.github+json", "X-GitHub-Api-Version":"2022-11-28",
@@ -386,8 +422,9 @@ async function sync(){
       if(put.status === 409 || put.status === 422) continue;   // jemand anderes hat gespeichert -> neu laden und mergen
       throw new Error("Speichern fehlgeschlagen (" + put.status + ")");
     }
+    await syncKunden();
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
-    setSync(dirty ? "err" : "ok", dirty ? "Nicht gespeichert" : "Synchron " + t);
+    setSync(dirty || kdirty ? "err" : "ok", dirty || kdirty ? "Nicht gespeichert" : "Synchron " + t);
   }catch(e){
     setSync(navigator.onLine ? "err" : "off", navigator.onLine ? "Fehler" : "Offline");
     if(navigator.onLine) toast(e.message || "Sync-Fehler");
@@ -395,6 +432,57 @@ async function sync(){
     syncing = false;
     if(again){ again = false; sync(); }
   }
+}
+/* ---------- Kunden-Stammdaten (data/kunden.json) ---------- */
+const kKey = s => String(s||"").toLowerCase().replace(/gmbh|&|co\.?|kg|umzüge|umzuege|möbeltransporte|[^a-z0-9äöüß]/g,"");
+function mergeK(local, remote){
+  const map = new Map();
+  (remote.kunden||[]).forEach(k => map.set(k.id, k));
+  (local.kunden||[]).forEach(k => { const r = map.get(k.id); if(!r || (k.geaendert||"") > (r.geaendert||"")) map.set(k.id, k); });
+  return { version:1, kunden:[...map.values()].sort((a,b)=>(a.id>b.id?1:-1)) };
+}
+async function syncKunden(){
+  for(let attempt=0; attempt<3; attempt++){
+    const r = await gh("GET", null, KUNDEN_PATH);
+    let remote = { version:1, kunden:[] }, sha = null;
+    if(r.status === 200){ const j = await r.json(); sha = j.sha; remote = JSON.parse(b64dec(j.content)); }
+    else if(r.status !== 404) return;
+    const merged = mergeK(kdb, remote); kdb = merged; ls.set(LS.kunden, kdb);
+    const same = JSON.stringify(mergeK({kunden:[]}, remote)) === JSON.stringify(merged);
+    if(same){ kdirty = false; ls.set(LS.kdirty,false); return; }
+    const put = await gh("PUT", { message:"Kunden aktualisiert (App)", content:b64enc(JSON.stringify(merged,null,2)+"\n"), ...(sha?{sha}:{}) }, KUNDEN_PATH);
+    if(put.status === 200 || put.status === 201){ kdirty = false; ls.set(LS.kdirty,false); return; }
+    if(put.status === 409 || put.status === 422) continue;
+    return;
+  }
+}
+/* Bestandskunden = Stammdaten + alle Kunden, die schon auf Zetteln stehen */
+function kundenListe(){
+  const out = new Map();
+  (kdb.kunden||[]).filter(k => !k.geloescht).forEach(k => out.set(kKey(k.name), { ...k, n:0, last:"" }));
+  live().forEach(a => {
+    if(!a.kunde) return; const key = kKey(a.kunde);
+    let k = out.get(key);
+    if(!k){ k = { id:"z:"+key, name:a.kunde, ansprechpartner:a.ansprechpartner, telefon:a.telefon, adresse:a.adresse, ort:a.ort, satz:a.satz, anfahrt:a.anfahrt, n:0, last:"" }; out.set(key, k); }
+    k.n++; if((a.datum||"") > k.last) k.last = a.datum || "";
+  });
+  return [...out.values()].sort((a,b) => (b.last||"").localeCompare(a.last||"") || b.n - a.n);
+}
+function findKunde(name){ const key = kKey(name); return key ? kundenListe().find(k => kKey(k.name) === key) : null; }
+function merkeKunde(a){
+  if(!a.kunde) return;
+  const key = kKey(a.kunde);
+  const k = (kdb.kunden||[]).find(x => kKey(x.name) === key);
+  if(k){
+    let ch = false;
+    ["ansprechpartner","telefon","adresse"].forEach(f => { if(a[f] && !k[f]){ k[f] = a[f]; ch = true; } });
+    if(ch){ k.geaendert = now(); kdirty = true; }
+  } else {
+    kdb.kunden.push({ id:uid(), name:a.kunde, ansprechpartner:a.ansprechpartner||"", telefon:a.telefon||"", email:"", adresse:a.adresse||"", ort:a.ort||"",
+      satz:a.satz===""?"":a.satz, anfahrt:a.anfahrt===""?"":a.anfahrt, kd_nr:"", notiz:"", quelle:"app", geaendert:now() });
+    kdirty = true;
+  }
+  if(kdirty){ ls.set(LS.kunden, kdb); ls.set(LS.kdirty, true); }
 }
 function sortDb(d){ return { version:1, auftraege:[...(d.auftraege||[])].sort((a,b)=>(a.id>b.id?1:-1)) }; }
 let saveT; function scheduleSync(){ dirty = true; ls.set(LS.dirty,true); ls.set(LS.cache, db); setSync("busy","Wird gespeichert…"); clearTimeout(saveT); saveT = setTimeout(sync, 600); }
@@ -447,10 +535,9 @@ function render(){
       <div class="z-date">${d ? `${WT[d.getDay()]}, ${d.getDate()}.${d.getMonth()+1}.` : "—"} ${a.beginn ? `<span>${esc(a.beginn)} Uhr</span>` : ""}</div>
       <div class="z-kunde">${esc(a.kunde) || "<i>Kunde fehlt</i>"}</div>
       <div class="z-ort">${esc(a.ort || a.adresse || "")}</div>
-      ${namen.length ? `<div class="z-ort" style="margin-top:4px">👷 ${esc(namen.join(", "))}</div>` : ""}
+      ${stdBlock(a) || (namen.length ? `<div class="z-ort" style="margin-top:4px">👷 ${esc(namen.join(", "))}</div>` : "")}
       <div class="z-meta">
         ${mann ? `<span class="chip">${mann} Mann</span>` : ""}
-        ${st ? `<span class="chip">${num(st/60)} Std.</span>` : ""}
         ${geld(a) ? `<span class="chip geld${a.bezahlt?" ok":""}">${eur(geld(a))}${a.bezahlt?" ✓":""}</span>` : ""}
         ${a.re_nr ? `<span class="chip re">${esc(a.re_nr)}</span>` : ""}
         ${fehl ? `<span class="chip warn">${fehl>1 ? fehl+" Namen fehlen" : "1 Name fehlt"}</span>` : ""}
@@ -477,7 +564,7 @@ function openEd(a, isNew){
   $("#edTitle").textContent = isNew ? "Neuer Auftrag" : (a.kunde || "Auftrag");
   $("#edNr").textContent = `${a.nr || ""}${a.quelle==="claude" ? " · angelegt aus Rechnung/Arbeitsschein" : ""}`;
   Object.entries(F).forEach(([k,id]) => { $("#"+id).value = a[k] ?? ""; });
-  $("#f_bezahlt").checked = !!a.bezahlt; updateGeldHint();
+  $("#f_bezahlt").checked = !!a.bezahlt; updateGeldHint(); kInfo(); closeK();
   $("#delBtn").style.display = isNew ? "none" : "";
   $("#reHint").textContent = a.re_nr ? `Arbeitsschein ${a.as_nr || a.re_nr.replace("RE","AS")} gehört dazu.` : "Wird von Claude eingetragen, sobald Rechnung + Arbeitsschein erstellt sind.";
   renderStatus(); renderGruppen();
@@ -510,6 +597,7 @@ function renderGruppen(){
       <div class="sum">${sumTxt(g)}</div>
     </div>`;
   }).join("") + namensliste();
+  box.insertAdjacentHTML("beforeend", `<div id="pkBox">${stdBlock(editing)}</div>`);
   const f = fehlendeNamen(editing);
   $("#nameWarn").innerHTML = f ? `<div class="namewarn">Bei ${f} Helfer${f>1?"n":""} fehlt noch der echte Name.</div>` : "";
 }
@@ -517,7 +605,7 @@ function sumTxt(g){
   const sum = (g.mitarbeiter||[]).reduce((s,m)=>s+Math.max(0,mins(m.beginn,m.ende)-(+m.pause_min||0)),0);
   return sum ? `Summe: ${hm(sum)} = ${num(sum/60)} Std.` : "";
 }
-function updateSums(){ document.querySelectorAll("#gruppen .gruppe").forEach(el => { el.querySelector(".sum").textContent = sumTxt(editing.gruppen[+el.dataset.g]); }); }
+function updateSums(){ document.querySelectorAll("#gruppen .gruppe").forEach(el => { el.querySelector(".sum").textContent = sumTxt(editing.gruppen[+el.dataset.g]); }); const pb = $("#pkBox"); if(pb) pb.innerHTML = stdBlock(editing); }
 function namensliste(){
   const s = new Set(); live().forEach(a => (a.gruppen||[]).forEach(g => (g.mitarbeiter||[]).forEach(m => m.echtname && s.add(m.echtname))));
   ["Aschraf","Prince"].forEach(n => s.add(n));
@@ -588,6 +676,7 @@ function updateGeldHint(){
 $("#f_betrag").addEventListener("input", updateGeldHint);
 $("#f_bezahlt").addEventListener("change", updateGeldHint);
 $("#gruppen").addEventListener("input", updateGeldHint);
+$("#gruppen").addEventListener("input", e => { if(e.target.dataset.k === "echtname") updateSums(); });
 ["f_satz","f_fzg","f_anfahrt"].forEach(id => $("#"+id).addEventListener("input", updateGeldHint));
 $("#gruppen").addEventListener("change", updateGeldHint);
 $("#calcBtn").addEventListener("click", () => { updateGeldHint(); const t = {...editing}; t.satz=$("#f_satz").value; t.fahrzeuge=$("#f_fzg").value; t.anfahrt=$("#f_anfahrt").value; $("#f_betrag").value = schaetzung(t) || ""; });
@@ -599,6 +688,7 @@ $("#ed").addEventListener("submit", e => {
   editing.geaendert = now();
   const i = db.auftraege.findIndex(x => x.id === editing.id);
   if(i >= 0) db.auftraege[i] = editing; else db.auftraege.push(editing);
+  merkeKunde(editing);
   closeAll(); render(); scheduleSync(); toast(isNew ? "Zettel angepinnt" : "Gespeichert");
 });
 $("#delBtn").addEventListener("click", () => {
@@ -607,6 +697,49 @@ $("#delBtn").addEventListener("click", () => {
   if(a){ a.geloescht = true; a.geaendert = now(); }
   closeAll(); render(); scheduleSync(); toast("Weggeworfen");
 });
+
+/* Kunden-Auswahl */
+const kpop = $("#kpop"), kin = $("#f_kunde"); let kAct = -1, kShown = [];
+function closeK(){ kpop.classList.remove("open"); kin.setAttribute("aria-expanded","false"); kAct = -1; }
+function openK(){
+  const q = kin.value.trim().toLowerCase();
+  const all = kundenListe();
+  kShown = q ? all.filter(k => [k.name,k.ort,k.ansprechpartner].join(" ").toLowerCase().includes(q)) : all;
+  if(q && kShown.length === 1 && kShown[0].name.toLowerCase() === q){ closeK(); return; }
+  kpop.innerHTML = `<div class="kh">${q ? "Passende Bestandskunden" : "Bestandskunden"}</div>` + (kShown.length
+    ? kShown.map((k,i) => `<button type="button" role="option" data-i="${i}" class="${i===kAct?"act":""}"><b>${esc(k.name)}</b><small>${esc([k.ansprechpartner, k.ort || (k.adresse||"").split(",").pop().trim()].filter(Boolean).join(" · "))}${k.n ? ` · ${k.n} Zettel` : ""}</small></button>`).join("")
+    : `<div class="kn">Neuer Kunde – wird beim Speichern gemerkt.</div>`);
+  kpop.classList.add("open"); kin.setAttribute("aria-expanded","true");
+}
+function setF(id, v){ if(v !== undefined && v !== null && v !== "") $("#"+id).value = v; }
+function pickK(k){
+  kin.value = k.name;
+  ["f_ansprech","f_tel","f_adresse"].forEach(id => $("#"+id).value = "");
+  setF("f_ansprech", k.ansprechpartner); setF("f_tel", k.telefon); setF("f_adresse", k.adresse);
+  if(!$("#f_ort").value.trim()) setF("f_ort", k.ort);
+  setF("f_satz", k.satz); setF("f_anfahrt", k.anfahrt);
+  closeK(); kInfo(); updateGeldHint(); toast("Kundendaten übernommen");
+}
+function kInfo(){
+  const k = findKunde(kin.value); const box = $("#kinfo");
+  if(!k){ box.innerHTML = ""; return; }
+  const tel = k.telefon ? `<a href="tel:${esc(k.telefon.replace(/[^\d+]/g,""))}">📞 ${esc(k.telefon)}</a>` : "";
+  const mail = k.email ? `<a href="mailto:${esc(k.email)}">✉️ ${esc(k.email)}</a>` : "";
+  box.innerHTML = [tel, mail, k.kd_nr ? `<span>Kd-Nr. ${esc(k.kd_nr)}</span>` : "", k.notiz ? `<span>${esc(k.notiz)}</span>` : ""].filter(Boolean).join("");
+}
+kin.addEventListener("focus", openK);
+kin.addEventListener("click", openK);
+kin.addEventListener("input", () => { kAct = -1; openK(); kInfo(); });
+kin.addEventListener("keydown", e => {
+  if(!kpop.classList.contains("open")) return;
+  if(e.key === "ArrowDown"){ e.preventDefault(); kAct = Math.min(kAct+1, kShown.length-1); openK(); }
+  else if(e.key === "ArrowUp"){ e.preventDefault(); kAct = Math.max(kAct-1, 0); openK(); }
+  else if(e.key === "Enter" && kAct >= 0){ e.preventDefault(); pickK(kShown[kAct]); }
+  else if(e.key === "Escape"){ e.stopPropagation(); closeK(); }
+});
+kpop.addEventListener("mousedown", e => e.preventDefault());
+kpop.addEventListener("click", e => { const b = e.target.closest("[data-i]"); if(b) pickK(kShown[+b.dataset.i]); });
+kin.addEventListener("blur", () => setTimeout(closeK, 150));
 
 /* Einstellungen */
 function openSet(){
