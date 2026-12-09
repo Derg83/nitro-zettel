@@ -176,13 +176,17 @@ select.f{appearance:none;-webkit-appearance:none}
 .gruppe{border:1.5px dashed rgba(43,26,74,.3);border-radius:6px;padding:8px 10px 10px;margin-top:10px;background:rgba(255,255,255,.55)}
 .gruppe-h{display:flex;gap:8px;align-items:center}
 .gruppe-h input{flex:1}
-.ma{display:grid;grid-template-columns:62px 1fr 74px 74px 34px;gap:6px;align-items:end;margin-top:6px}
+.ma{display:grid;grid-template-columns:62px 1fr 74px 74px 40px 34px;gap:6px;align-items:end;margin-top:6px}
 .ma .helfer{font-family:var(--sans);font-size:12px;color:var(--ink2);padding-bottom:9px}
 .ma input{font-size:17px}
 .ma input[type=time]{font-size:16px;padding-left:0;padding-right:0}
 .ma input[type=time]::-webkit-calendar-picker-indicator{display:none}
+.ma .fahr{display:flex;align-items:center;justify-content:center;padding-bottom:6px;cursor:pointer}
+.ma .fahr input{width:24px;height:24px;accent-color:var(--purple);margin:0;cursor:pointer}
+.ma-head .c{text-align:center}
+.zstd .fz{font-size:12px}
 .ma .del{border:0;background:none;color:var(--red);font-size:22px;padding:0 0 4px}
-.ma-head{display:grid;grid-template-columns:62px 1fr 74px 74px 34px;gap:6px;font-family:var(--sans);font-size:10px;color:var(--ink2);text-transform:uppercase;margin-top:6px}
+.ma-head{display:grid;grid-template-columns:62px 1fr 74px 74px 40px 34px;gap:6px;font-family:var(--sans);font-size:10px;color:var(--ink2);text-transform:uppercase;margin-top:6px}
 .sum{font-family:var(--sans);font-size:13px;margin-top:8px;color:var(--purple);font-weight:700}
 .linkbtn{border:0;background:none;color:var(--purple);font-family:var(--sans);font-size:13px;font-weight:700;padding:8px 0;text-decoration:underline}
 .sheet-foot{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
@@ -201,7 +205,7 @@ select.f{appearance:none;-webkit-appearance:none}
   .zettel{min-height:160px;padding:22px 12px 14px}
   .z-kunde{font-size:17px}.z-date{font-size:22px}.z-ort{font-size:14px}
   .sheet{padding-left:38px;padding-right:12px}
-  .ma,.ma-head{grid-template-columns:46px 1fr 70px 70px 22px;gap:4px}
+  .ma,.ma-head{grid-template-columns:36px 1fr 60px 60px 32px 18px;gap:4px}
   .ma .helfer{font-size:11px}
   .row.three{grid-template-columns:1fr 1fr}
 }
@@ -385,17 +389,18 @@ function schaetzung(a){
   return Math.round((st*satz + fz*an)*100)/100;
 }
 function proKopf(a){
-  const m = new Map();
+  const m = new Map(), f = new Set();
   (a.gruppen||[]).forEach(g => (g.mitarbeiter||[]).forEach(x => {
     const n = x.echtname || x.helfer || "?"; const t = Math.max(0, mins(x.beginn,x.ende) - (+x.pause_min||0));
-    m.set(n, (m.get(n)||0) + t);
+    m.set(n, (m.get(n)||0) + t); if(x.gefahren) f.add(n);
   }));
-  return [...m.entries()];
+  return [...m.entries()].map(([n,t]) => [n,t,f.has(n)]);
 }
+function fahrer(a){ return [...new Set((a.gruppen||[]).flatMap(g=>(g.mitarbeiter||[]).filter(x=>x.gefahren).map(x=>x.echtname||x.helfer||"?")))]; }
 function stdBlock(a){
   const pk = proKopf(a).filter(([,t]) => t); if(!pk.length) return "";
   const ges = pk.reduce((s,[,t]) => s+t, 0);
-  return `<div class="zstd">${pk.map(([n,t]) => `<div><span>👷 ${esc(n)}</span><span>${num(t/60)} Std.</span></div>`).join("")}
+  return `<div class="zstd">${pk.map(([n,t,f]) => `<div><span>👷 ${esc(n)}${f?` <span class="fz" title="Ist gefahren">🚐</span>`:""}</span><span>${num(t/60)} Std.</span></div>`).join("")}
     <div class="ges"><span>Gesamt</span><span>${num(ges/60)} Std.</span></div>
     ${pk.length > 1 ? `<div class="sub"><span>Ø pro Kopf</span><span>${num(ges/60/pk.length)} Std.</span></div>` : ""}</div>`;
 }
@@ -575,6 +580,7 @@ function render(){
       ${stdBlock(a) || (namen.length ? `<div class="z-ort" style="margin-top:4px">👷 ${esc(namen.join(", "))}</div>` : "")}
       <div class="z-meta">
         ${mann ? `<span class="chip">${mann} Mann</span>` : ""}
+        ${(() => { const fz = fahrer(a); return fz.length && !stdBlock(a) ? `<span class="chip">🚐 ${esc(fz.join(", "))}</span>` : ""; })()}
         ${geld(a) ? `<span class="chip geld${a.bezahlt?" ok":""}">${eur(geld(a))}${a.bezahlt?" ✓":""}</span>` : ""}
         ${a.re_nr ? `<span class="chip re">${esc(a.re_nr)}</span>` : ""}
         ${fehl ? `<span class="chip warn">${fehl>1 ? fehl+" Namen fehlen" : "1 Name fehlt"}</span>` : ""}
@@ -622,12 +628,13 @@ function renderGruppen(){
     return `<div class="gruppe" data-g="${gi}">
       <div class="gruppe-h"><input class="f" data-k="gname" value="${esc(g.name)}" aria-label="Name der Gruppe">
         ${editing.gruppen.length>1 ? `<button type="button" class="linkbtn" data-act="delg" style="color:var(--red)">entfernen</button>` : ""}</div>
-      <div class="ma-head"><span></span><span>Wer</span><span>Von</span><span>Bis</span><span></span></div>
+      <div class="ma-head"><span></span><span>Wer</span><span>Von</span><span>Bis</span><span class="c" title="Gefahren">🚐</span><span></span></div>
       ${(g.mitarbeiter||[]).map((m,mi) => `<div class="ma" data-m="${mi}">
         <span class="helfer">${esc(m.helfer)}</span>
         <input class="f" data-k="echtname" value="${esc(m.echtname)}" placeholder="Name" aria-label="${esc(m.helfer)} – echter Name" list="namensliste">
         <input class="f" data-k="beginn" type="time" value="${esc(m.beginn)}" aria-label="${esc(m.helfer)} Beginn">
         <input class="f" data-k="ende" type="time" value="${esc(m.ende)}" aria-label="${esc(m.helfer)} Ende">
+        <label class="fahr" title="Ist gefahren"><input type="checkbox" data-k="gefahren" ${m.gefahren?"checked":""} aria-label="${esc(m.echtname||m.helfer)} ist gefahren"></label>
         <button type="button" class="del" data-act="delm" aria-label="${esc(m.helfer)} entfernen">×</button>
       </div>`).join("")}
       <button type="button" class="linkbtn" data-act="addm">+ Mitarbeiter</button>
@@ -671,6 +678,7 @@ $("#gruppen").addEventListener("input", e => {
   const gi = +g.dataset.g, k = inp.dataset.k;
   if(k === "gname"){ editing.gruppen[gi].name = inp.value; return; }
   const mi = +inp.closest("[data-m]").dataset.m;
+  if(inp.type === "checkbox"){ editing.gruppen[gi].mitarbeiter[mi][k] = inp.checked; updateSums(); return; }
   editing.gruppen[gi].mitarbeiter[mi][k] = inp.value.trim();
   if(k !== "echtname"){ updateSums(); return; }
   { const f = fehlendeNamen(editing); $("#nameWarn").innerHTML = f ? `<div class="namewarn">Bei ${f} Helfer${f>1?"n":""} fehlt noch der echte Name.</div>` : ""; }
