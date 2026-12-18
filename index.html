@@ -122,6 +122,14 @@ main{max-width:980px;margin:0 auto;padding:22px 16px}
 .stamp{position:absolute;right:10px;bottom:9px;font-family:var(--sans);font-size:10px;font-weight:800;letter-spacing:1.5px;
   color:var(--red);border:2px solid var(--red);border-radius:4px;padding:2px 6px;transform:rotate(-8deg);opacity:.75}
 .stamp.green{color:var(--ok);border-color:var(--ok)}
+.stamp.voll{background:var(--red);color:#fff;opacity:1}
+.kasse em{display:block;font-style:normal;font-size:11px;font-weight:700;color:var(--red);margin-top:2px}
+.lohnbox{font-family:var(--sans);font-size:14px;margin-top:8px;font-variant-numeric:tabular-nums}
+.lohnbox>div:not(.hint),.lohnm div{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
+.lohnbox .ges{font-weight:700;border-top:1px solid rgba(0,0,0,.25);margin-top:3px}
+.lohnbox .rest{font-weight:700;color:var(--ok)}
+.lohnm{font-size:13px;color:var(--ink2);background:rgba(255,255,255,.7);border-radius:4px;padding:8px 10px;margin-top:6px;font-variant-numeric:tabular-nums}
+.lohnm summary{cursor:pointer;font-weight:600}.lohnm summary b{float:right;color:var(--purple)}
 .empty{grid-column:1/-1;text-align:center;font-family:var(--hand);font-size:30px;color:var(--ink2);padding:50px 10px}
 .kasse{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font-family:var(--sans)}
 .kasse div{background:var(--paper);box-shadow:var(--shadow);padding:10px 12px;border-radius:4px}
@@ -284,12 +292,20 @@ select.f{appearance:none;-webkit-appearance:none}
       <div id="nameWarn"></div>
     </fieldset>
 
+    <fieldset><legend>Helferlohn</legend>
+      <div class="row">
+        <div><label for="f_lohn">Lohn € / Std.</label><input class="f" id="f_lohn" type="number" step="0.5" min="0" inputmode="decimal" placeholder="14"></div>
+      </div>
+      <div class="lohnbox" id="lohnBox"></div>
+    </fieldset>
+
     <fieldset><legend>Abrechnung</legend>
       <div class="row">
         <div><label for="f_re">Rechnungs-Nr.</label><input class="f" id="f_re" placeholder="RE2026-0xx"></div>
         <div><label for="f_redatum">Rechnungsdatum</label><input class="f" id="f_redatum" placeholder="TT.MM.JJJJ"></div>
+        <div><label for="f_faellig">Fällig am</label><input class="f" id="f_faellig" type="date"></div>
         <div><label for="f_betrag">Betrag (€)</label><input class="f" id="f_betrag" type="number" step="0.01" inputmode="decimal" placeholder="wird berechnet"></div>
-        <div><label>&nbsp;</label><button type="button" class="linkbtn" id="calcBtn">Aus Stunden berechnen</button></div>
+        <div class="full"><button type="button" class="linkbtn" id="calcBtn">Aus Stunden berechnen</button></div>
       </div>
       <div class="hint" id="geldHint"></div>
       <label class="check"><input type="checkbox" id="f_bezahlt"> Geld ist eingegangen (bezahlt)</label>
@@ -348,7 +364,8 @@ const LS = { cfg:"nz_cfg", cache:"nz_cache", dirty:"nz_dirty", kunden:"nz_kunden
 const STATUS = [
   ["entwurf","Entwurf"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"]
 ];
-const DEF = { satz:25, anfahrt:30, fzg:1 };
+const DEF = { satz:25, anfahrt:30, fzg:1, lohn:14, ziel:14 };
+const CHEFS = ["aschraf","prince"];   // Inhaber bekommen keinen Helferlohn
 const WT = ["So","Mo","Di","Mi","Do","Fr","Sa"];
 const MON = ["Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"];
 
@@ -405,6 +422,22 @@ function stdBlock(a){
     <div class="ges"><span>Gesamt</span><span>${num(ges/60)} Std.</span></div>
     ${pk.length > 1 ? `<div class="sub"><span>Ø pro Kopf</span><span>${num(ges/60/pk.length)} Std.</span></div>` : ""}</div>`;
 }
+/* Fälligkeit: eigenes Datum oder Rechnungsdatum + 14 Tage (so steht es auf den Rechnungen) */
+const isoTag = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const kurzTag = iso => { const [,m,d] = iso.split("-"); return `${+d}.${+m}.`; };
+function autoFaellig(reDatum){
+  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec((reDatum||"").trim()); if(!m) return "";
+  return isoTag(new Date(+m[3], +m[2]-1, +m[1] + DEF.ziel, 12));
+}
+function faelligAm(a){ return a.faellig || autoFaellig(a.re_datum); }
+function tageDrueber(a){   // >0 = so viele Tage überfällig
+  if(a.bezahlt || a.status !== "abgerechnet") return 0; const f = faelligAm(a); if(!f) return 0;
+  return Math.max(0, Math.round((new Date(isoTag(new Date())+"T12:00") - new Date(f+"T12:00"))/864e5));
+}
+/* Helferlohn: Stunden × Lohn, Inhaber zählen nicht mit */
+function lohnSatz(a){ return (a.lohn === "" || a.lohn == null) ? DEF.lohn : +a.lohn; }
+function lohnProKopf(a){ const l = lohnSatz(a); return proKopf(a).filter(([n,t]) => t && !CHEFS.includes(n.trim().toLowerCase())).map(([n,t]) => [n, t, Math.round(t/60*l*100)/100]); }
+function lohnSumme(a){ return lohnProKopf(a).reduce((s,[,,x]) => s+x, 0); }
 function geld(a){ return (a.betrag !== "" && a.betrag != null) ? +a.betrag : schaetzung(a); }
 const eur = x => x.toLocaleString("de-DE",{style:"currency",currency:"EUR"});
 function stunden(a){
@@ -533,12 +566,12 @@ let saveT; function scheduleSync(){ dirty = true; ls.set(LS.dirty,true); ls.set(
 function counts(){
   const l = live(); const c = { aktiv:0, namen:0, alle:l.length };
   STATUS.forEach(([k]) => c[k] = 0);
-  l.forEach(a => { c[a.status||"offen"]++; if(a.status==="abgerechnet" && !a.bezahlt) c.geld=(c.geld||0)+1; if(a.status!=="abgerechnet") c.aktiv++; if(fehlendeNamen(a)) c.namen++; });
+  l.forEach(a => { c[a.status||"offen"]++; if(a.status==="abgerechnet" && !a.bezahlt) c.geld=(c.geld||0)+1; if(tageDrueber(a)) c.ueber=(c.ueber||0)+1; if(a.status!=="abgerechnet") c.aktiv++; if(fehlendeNamen(a)) c.namen++; });
   return c;
 }
 function renderTabs(){
   const c = counts();
-  const tabs = [["aktiv","Aktuell"],["geld","Geld offen"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"],["namen","Namen fehlen"],["alle","Alle"]];
+  const tabs = [["aktiv","Aktuell"],["geld","Geld offen"],["ueber","Überfällig"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"],["namen","Namen fehlen"],["alle","Alle"]];
   $("#tabs").innerHTML = tabs.map(([k,t]) => `<button class="tab" data-f="${k}" aria-pressed="${filter===k}">${t}<b>${c[k]||0}</b></button>`).join("");
 }
 function render(){
@@ -550,6 +583,7 @@ function render(){
     if(["offen","erledigt","abgerechnet","entwurf"].includes(filter) && (a.status||"offen")!==filter) return false;
     if(filter==="namen" && !fehlendeNamen(a)) return false;
     if(filter==="geld" && !(a.status==="abgerechnet" && !a.bezahlt)) return false;
+    if(filter==="ueber" && !tageDrueber(a)) return false;
     if(!q) return true;
     const hay = [a.kunde,a.ort,a.adresse,a.ansprechpartner,a.notiz,a.re_nr,a.nr,
       ...(a.gruppen||[]).flatMap(g=>(g.mitarbeiter||[]).map(m=>m.echtname))].join(" ").toLowerCase();
@@ -564,7 +598,8 @@ function render(){
   const sumOf = arr => arr.reduce((s,a)=>s+geld(a),0);
   const all = live();
   const bez = sumOf(all.filter(a=>a.bezahlt)), abg = sumOf(all.filter(a=>a.status==="abgerechnet" && !a.bezahlt)), kommt = sumOf(all.filter(a=>a.status!=="abgerechnet"));
-  let html = `<div class="kasse"><div class="ok"><small>Bezahlt</small><b>${eur(bez)}</b></div><div class="offen"><small>Noch offen</small><b>${eur(abg)}</b></div><div><small>Noch abzurechnen</small><b>${eur(kommt)}</b></div></div>`, lastM = "";
+  const ueb = sumOf(all.filter(a=>tageDrueber(a)));
+  let html = `<div class="kasse"><div class="ok"><small>Bezahlt</small><b>${eur(bez)}</b></div><div class="offen"><small>Noch offen</small><b>${eur(abg)}</b>${ueb ? `<em>überfällig ${eur(ueb)}</em>` : ""}</div><div><small>Noch abzurechnen</small><b>${eur(kommt)}</b></div></div>`, lastM = "";
   const monSum = {}; l.forEach(a => { const d = a.datum ? new Date(a.datum+"T12:00") : null; const k = d ? `${MON[d.getMonth()]} ${d.getFullYear()}` : "Ohne Datum"; monSum[k] = (monSum[k]||0) + geld(a); });
   l.forEach((a, i) => {
     const d = a.datum ? new Date(a.datum+"T12:00") : null;
@@ -584,9 +619,11 @@ function render(){
         ${(() => { const fz = fahrer(a); return fz.length && !stdBlock(a) ? `<span class="chip">🚐 ${esc(fz.join(", "))}</span>` : ""; })()}
         ${geld(a) ? `<span class="chip geld${a.bezahlt?" ok":""}">${eur(geld(a))}${a.bezahlt?" ✓":""}</span>` : ""}
         ${a.re_nr ? `<span class="chip re">${esc(a.re_nr)}</span>` : ""}
+        ${a.status==="abgerechnet" && !a.bezahlt && faelligAm(a) ? `<span class="chip${tageDrueber(a)?" warn":""}">fällig ${kurzTag(faelligAm(a))}</span>` : ""}
+        ${lohnSumme(a) ? `<span class="chip">Lohn ${eur(lohnSumme(a))}</span>` : ""}
         ${fehl ? `<span class="chip warn">${fehl>1 ? fehl+" Namen fehlen" : "1 Name fehlt"}</span>` : ""}
       </div>
-      ${a.bezahlt ? `<div class="stamp green">BEZAHLT</div>` : a.status==="abgerechnet" ? `<div class="stamp">GELD OFFEN</div>` : (a.status==="erledigt" && !a.re_nr ? `<div class="stamp">RECHNUNG FEHLT</div>` : "")}
+      ${a.bezahlt ? `<div class="stamp green">BEZAHLT</div>` : a.status==="abgerechnet" ? (tageDrueber(a) ? `<div class="stamp voll">${tageDrueber(a)} ${tageDrueber(a)===1?"TAG":"TAGE"} ÜBERFÄLLIG</div>` : `<div class="stamp">GELD OFFEN</div>`) : (a.status==="erledigt" && !a.re_nr ? `<div class="stamp">RECHNUNG FEHLT</div>` : "")}
     </button>`;
   });
   board.innerHTML = html;
@@ -600,14 +637,15 @@ function blank(){
     re_nr:"", as_nr:"", re_datum:"", notiz:"", erstellt:now(), geaendert:now() };
 }
 const F = { datum:"f_datum", beginn:"f_beginn", mann:"f_mann", kunde:"f_kunde", ansprechpartner:"f_ansprech", telefon:"f_tel",
-            adresse:"f_adresse", ort:"f_ort", satz:"f_satz", fahrzeuge:"f_fzg", anfahrt:"f_anfahrt", re_nr:"f_re", re_datum:"f_redatum", betrag:"f_betrag", notiz:"f_notiz" };
-const NUMF = ["mann","satz","fahrzeuge","anfahrt","betrag"];
+            adresse:"f_adresse", ort:"f_ort", satz:"f_satz", fahrzeuge:"f_fzg", anfahrt:"f_anfahrt", re_nr:"f_re", re_datum:"f_redatum", betrag:"f_betrag", lohn:"f_lohn", notiz:"f_notiz" };
+const NUMF = ["mann","satz","fahrzeuge","anfahrt","betrag","lohn"];
 
 function openEd(a, isNew){
   editing = JSON.parse(JSON.stringify(a)); editing._new = !!isNew;
   $("#edTitle").textContent = isNew ? "Neuer Auftrag" : (a.kunde || "Auftrag");
   $("#edNr").textContent = `${a.nr || ""}${a.quelle==="claude" ? " · angelegt aus Rechnung/Arbeitsschein" : ""}`;
   Object.entries(F).forEach(([k,id]) => { $("#"+id).value = a[k] ?? ""; });
+  $("#f_faellig").value = faelligAm(a);
   $("#f_bezahlt").checked = !!a.bezahlt; updateGeldHint(); kInfo(); closeK();
   $("#delBtn").style.display = isNew ? "none" : "";
   $("#reHint").textContent = a.re_nr ? `Arbeitsschein ${a.as_nr || a.re_nr.replace("RE","AS")} gehört dazu.` : "Wird von Claude eingetragen, sobald Rechnung + Arbeitsschein erstellt sind.";
@@ -622,6 +660,7 @@ function renderStatus(){
 function readFields(){
   Object.entries(F).forEach(([k,id]) => { const v = $("#"+id).value; editing[k] = NUMF.includes(k) ? (v===""? "" : +v) : v.trim(); });
   editing.bezahlt = $("#f_bezahlt").checked;
+  const fv = $("#f_faellig").value; editing.faellig = fv === autoFaellig(editing.re_datum) ? "" : fv;
 }
 function renderGruppen(){
   const box = $("#gruppen");
@@ -691,7 +730,7 @@ $("#gruppen").addEventListener("click", e => {
   if(b.dataset.act === "addm"){ const last = g.mitarbeiter[g.mitarbeiter.length-1] || {}; g.mitarbeiter.push({helfer:"",echtname:"",beginn:last.beginn||$("#f_beginn").value||"",ende:last.ende||""}); }
   if(b.dataset.act === "delm"){ g.mitarbeiter.splice(+b.closest("[data-m]").dataset.m, 1); }
   if(b.dataset.act === "delg"){ editing.gruppen.splice(gi, 1); }
-  renumber(); renderGruppen();
+  renumber(); renderGruppen(); updateGeldHint();
 });
 $("#addGruppe").addEventListener("click", () => {
   const n = editing.gruppen.length + 1; const b = $("#f_beginn").value || "";
@@ -706,6 +745,13 @@ $("#f_beginn").addEventListener("change", () => {
   const b = $("#f_beginn").value; editing.gruppen.forEach(g => g.mitarbeiter.forEach(m => { if(!m.beginn) m.beginn = b; })); renderGruppen();
 });
 
+function renderLohn(betrag){
+  const t = {...editing, lohn:$("#f_lohn").value}, l = lohnProKopf(t), sum = lohnSumme(t);
+  $("#lohnBox").innerHTML = !stunden(t) ? `<div class="hint">Wird berechnet, sobald die Zeiten eingetragen sind.</div>`
+    : l.map(([n,m,x]) => `<div><span>${esc(n)} · ${num(m/60)} Std.</span><span>${eur(x)}</span></div>`).join("")
+      + `<div class="ges"><span>Lohn gesamt</span><span>${eur(sum)}</span></div><div class="rest"><span>Bleibt übrig</span><span>${eur((betrag||0)-sum)}</span></div>
+         <div class="hint">Betrag minus Helferlohn, ohne Sprit, Miete und Abgaben. Aschraf und Prince zählen nicht als Lohn.</div>`;
+}
 function updateGeldHint(){
   if(!editing) return; const t = {...editing}; ["satz","fahrzeuge","anfahrt"].forEach(k => t[k] = $("#f_"+({satz:"satz",fahrzeuge:"fzg",anfahrt:"anfahrt"})[k]).value);
   const s = schaetzung(t); $("#geldHint").textContent = s ? `Aus Stunden × Satz + Anfahrt: ${eur(s)}` : "";
@@ -715,11 +761,15 @@ function updateGeldHint(){
   if(std && satz) zeilen.push([`${num(std)} Std. × ${eur(satz)}`, eur(std*satz)]);
   if(fz && an) zeilen.push([`${fz} × Anfahrt à ${eur(an)}`, eur(fz*an)]);
   if(bv !== "" && Math.abs(+bv - s) > 0.009 && s) zeilen.push(["laut Rechnung", eur(+bv)]);
+  renderLohn(betrag);
   const el = $("#total"); el.className = "total" + (bez ? " ok" : "");
   el.innerHTML = `<small>Gesamtbetrag${bez ? " · bezahlt ✓" : (editing.status==="abgerechnet" ? " · Geld noch offen" : "")}</small><b>${eur(betrag||0)}</b>`
     + (zeilen.length ? `<div class="zeilen">${zeilen.map(([a,b]) => `<div><span>${a}</span><span>${b}</span></div>`).join("")}</div>` : "");
 }
 $("#f_betrag").addEventListener("input", updateGeldHint);
+$("#f_lohn").addEventListener("input", updateGeldHint);
+$("#f_redatum").addEventListener("focus", () => { editing._auto = $("#f_faellig").value === autoFaellig($("#f_redatum").value); });
+$("#f_redatum").addEventListener("input", () => { if(editing && editing._auto) $("#f_faellig").value = autoFaellig($("#f_redatum").value); });
 $("#f_bezahlt").addEventListener("change", updateGeldHint);
 $("#gruppen").addEventListener("input", updateGeldHint);
 $("#gruppen").addEventListener("input", e => { if(e.target.dataset.k === "echtname") updateSums(); });
@@ -729,7 +779,7 @@ $("#calcBtn").addEventListener("click", () => { updateGeldHint(); const t = {...
 $("#ed").addEventListener("submit", e => {
   e.preventDefault(); readFields();
   if(!editing.kunde && !editing.notiz){ toast("Schreib wenigstens den Kunden drauf."); $("#f_kunde").focus(); return; }
-  const isNew = editing._new; delete editing._new;
+  const isNew = editing._new; delete editing._new; delete editing._auto;
   if(editing.status === "entwurf" && editing.kunde && editing.datum) editing.status = "offen";
   editing.geaendert = now();
   const i = db.auftraege.findIndex(x => x.id === editing.id);
@@ -788,6 +838,11 @@ kpop.addEventListener("click", e => { const b = e.target.closest("[data-i]"); if
 kin.addEventListener("blur", () => setTimeout(closeK, 150));
 
 /* Alle Aufträge (Liste oben rechts) */
+function lohnMonat(arr){
+  const m = new Map(); arr.forEach(a => lohnProKopf(a).forEach(([n,t,x]) => { const k = n.trim().toLowerCase(), o = m.get(k) || {n:n.trim(),t:0,x:0}; o.t += t; o.x += x; m.set(k,o); }));
+  if(!m.size) return ""; const l = [...m.values()].sort((a,b) => b.x-a.x);
+  return `<details class="lohnm"><summary>Helferlohn <b>${eur(l.reduce((s,o)=>s+o.x,0))}</b></summary>${l.map(o => `<div><span>${esc(o.n)} · ${num(o.t/60)} Std.</span><span>${eur(o.x)}</span></div>`).join("")}</details>`;
+}
 function renderAll(){
   const q = $("#allQ").value.trim().toLowerCase();
   const all = live().slice().sort((a,b) => (b.datum||"").localeCompare(a.datum||"") || (b.erstellt||"").localeCompare(a.erstellt||""));
@@ -801,10 +856,10 @@ function renderAll(){
   l.forEach(a => monSum[mk(a)] = (monSum[mk(a)]||0) + geld(a));
   let html = "", lastM = "";
   l.forEach(a => {
-    const m = mk(a); if(m !== lastM){ html += `<div class="lm">${m}<span>${eur(monSum[m])}</span></div>`; lastM = m; }
+    const m = mk(a); if(m !== lastM){ html += `<div class="lm">${m}<span>${eur(monSum[m])}</span></div>` + lohnMonat(l.filter(x => mk(x) === m)); lastM = m; }
     const d = a.datum ? new Date(a.datum+"T12:00") : null;
     const st = a.status || "offen";
-    const tag = a.bezahlt ? `<small class="ok">bezahlt ✓</small>` : st==="abgerechnet" ? `<small class="off">Geld offen</small>` : `<small class="n">${esc(ST[st]||st)}</small>`;
+    const tag = a.bezahlt ? `<small class="ok">bezahlt ✓</small>` : st==="abgerechnet" ? `<small class="off">${tageDrueber(a) ? "überfällig" : "Geld offen"}</small>` : `<small class="n">${esc(ST[st]||st)}</small>`;
     const sub = [a.nr, a.re_nr, a.ort || a.adresse].filter(Boolean).map(esc).join(" · ");
     html += `<button type="button" class="li ${st}" data-id="${esc(a.id)}">
       <span class="ld">${d ? `${WT[d.getDay()]} ${d.getDate()}.${d.getMonth()+1}.` : "—"}</span>
