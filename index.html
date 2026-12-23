@@ -549,7 +549,7 @@ async function loadLeads(){
   ls.set(LS.leads, leads); $("#leadN").textContent = leads.length; return true;
 }
 const lOrt = o => { const t = ((o||{}).ort||"").trim(), m = /\d{5}\s+(.+)$/.exec(t); return m ? m[1] : t; };
-const lAdr = o => [(o||{}).str, (o||{}).ort].map(x => (x||"").trim()).filter(Boolean).join(", ");
+const lAdr = o => [(o||{}).str, (o||{}).ort].map(x => (x||"").trim().replace(/^keine .*angegeben$/i, "")).filter(Boolean).join(", ");
 const lWeg = l => { const a = lOrt(l.von), b = lOrt(l.nach); return a && b && a !== b ? `${a} → ${b}` : (a || b); };
 const lEtage = o => [(o||{}).etage && `Etage ${o.etage}`, (o||{}).aufzug && `Aufzug: ${o.aufzug}`].filter(Boolean).join(", ");
 const lKv = l => (l.kvs||[]).slice(-1)[0];
