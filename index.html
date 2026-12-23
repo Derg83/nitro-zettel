@@ -51,6 +51,10 @@ button{cursor:pointer}
 .kinfo{font-family:var(--sans);font-size:13px;color:var(--ink2);margin-top:6px;display:flex;flex-wrap:wrap;gap:6px 12px}
 .kinfo a{color:var(--purple);text-decoration:none;font-weight:600}
 .kinfo:empty{display:none}
+.leadbtn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:10px;min-height:44px;border:1.5px solid #c2569b;border-radius:10px;
+  background:#fbecf5;color:#8f2f6d;font-family:var(--sans);font-size:14px;font-weight:700;padding:8px 12px}
+.leadbtn b{background:#c2569b;color:#fff;border-radius:10px;min-width:20px;padding:1px 6px;font-size:12px}
+.kinfo .ltag{color:#8f2f6d;font-weight:700}
 
 /* Kopf */
 header{position:sticky;top:0;z-index:20;background:var(--purple);color:#fff;
@@ -269,6 +273,7 @@ select.f{appearance:none;-webkit-appearance:none}
 
     <fieldset><legend>Für wen</legend>
       <div class="row">
+        <div class="full"><button type="button" class="leadbtn" id="leadBtn" aria-controls="kpop">Lead aus Besichtigung wählen <b id="leadN">0</b></button></div>
         <div class="full kwrap"><label for="f_kunde">Kunde / Auftraggeber</label><input class="f" id="f_kunde" placeholder="Tippen oder aus Bestandskunden wählen" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="kpop" aria-expanded="false"><div class="kpop" id="kpop" role="listbox"></div><div class="kinfo" id="kinfo"></div></div>
         <div><label for="f_ansprech">Ansprechpartner</label><input class="f" id="f_ansprech"></div>
         <div><label for="f_tel">Telefon</label><input class="f" id="f_tel" type="tel" inputmode="tel"></div>
@@ -360,7 +365,8 @@ select.f{appearance:none;-webkit-appearance:none}
 "use strict";
 const DATA_PATH = "data/auftraege.json";
 const KUNDEN_PATH = "data/kunden.json";
-const LS = { cfg:"nz_cfg", cache:"nz_cache", dirty:"nz_dirty", kunden:"nz_kunden", kdirty:"nz_kdirty" };
+const LEADS_PATH = "data/leads.json";   // gehört dem Cockpit – hier wird nur gelesen
+const LS = { cfg:"nz_cfg", cache:"nz_cache", dirty:"nz_dirty", kunden:"nz_kunden", kdirty:"nz_kdirty", leads:"nz_leads" };
 const STATUS = [
   ["entwurf","Entwurf"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"]
 ];
@@ -383,6 +389,7 @@ let dirty = ls.get(LS.dirty, false);
 let remoteSha = null;
 let kdb = ls.get(LS.kunden, { version:1, kunden:[] });
 let kdirty = ls.get(LS.kdirty, false);
+let leads = ls.get(LS.leads, []);
 let filter = "aktiv";
 let editing = null;
 
@@ -498,6 +505,7 @@ async function sync(){
       throw new Error("Speichern fehlgeschlagen (" + put.status + ")");
     }
     await syncKunden();
+    await loadLeads().catch(() => {});
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
     setSync(dirty || kdirty ? "err" : "ok", dirty || kdirty ? "Nicht gespeichert" : "Synchron " + t);
   }catch(e){
@@ -531,6 +539,25 @@ async function syncKunden(){
     return;
   }
 }
+/* ---------- Leads aus dem Cockpit: nur Status „Besichtigung“ ---------- */
+async function loadLeads(){
+  if(!cfg.token) return false;
+  const r = await gh("GET", null, LEADS_PATH); if(r.status !== 200) return false;
+  const j = await r.json(), d = JSON.parse(b64dec(j.content));
+  leads = Object.values(d.leads || {}).filter(l => l && l.status === "besichtigung" && !l.geloescht)
+    .sort((a,b) => (a.datum||"9").localeCompare(b.datum||"9"));
+  ls.set(LS.leads, leads); $("#leadN").textContent = leads.length; return true;
+}
+const lOrt = o => { const t = ((o||{}).ort||"").trim(), m = /\d{5}\s+(.+)$/.exec(t); return m ? m[1] : t; };
+const lAdr = o => [(o||{}).str, (o||{}).ort].map(x => (x||"").trim()).filter(Boolean).join(", ");
+const lWeg = l => { const a = lOrt(l.von), b = lOrt(l.nach); return a && b && a !== b ? `${a} → ${b}` : (a || b); };
+const lEtage = o => [(o||{}).etage && `Etage ${o.etage}`, (o||{}).aufzug && `Aufzug: ${o.aufzug}`].filter(Boolean).join(", ");
+const lKv = l => (l.kvs||[]).slice(-1)[0];
+function lNotiz(l){
+  const z = (t,o) => { const a = lAdr(o), e = lEtage(o); return a || e ? `${t}: ${a}${e ? ` (${e})` : ""}` : ""; };
+  const kv = lKv(l);
+  return [z("Von", l.von), z("Nach", l.nach), (l.extras||[]).length ? "Extras: " + l.extras.join(", ") : "", l.info, l.notiz, kv ? `Festpreis laut ${kv.nr}` : ""].filter(Boolean).join("\n");
+}
 /* Bestandskunden = Stammdaten + alle Kunden, die schon auf Zetteln stehen */
 function kundenListe(){
   const out = new Map();
@@ -546,15 +573,16 @@ function kundenListe(){
 function findKunde(name){ const key = kKey(name); return key ? kundenListe().find(k => kKey(k.name) === key) : null; }
 function merkeKunde(a){
   if(!a.kunde) return;
-  const key = kKey(a.kunde);
+  const key = kKey(a.kunde), L = a.lead_id ? leads.find(l => l.id === a.lead_id) : null;
   const k = (kdb.kunden||[]).find(x => kKey(x.name) === key);
   if(k){
     let ch = false;
     ["ansprechpartner","telefon","adresse"].forEach(f => { if(a[f] && !k[f]){ k[f] = a[f]; ch = true; } });
+    if(L){ if(L.mail && !k.email){ k.email = L.mail; ch = true; } if(L.kd_nr && !k.kd_nr){ k.kd_nr = String(L.kd_nr); ch = true; } }
     if(ch){ k.geaendert = now(); kdirty = true; }
   } else {
-    kdb.kunden.push({ id:uid(), name:a.kunde, ansprechpartner:a.ansprechpartner||"", telefon:a.telefon||"", email:"", adresse:a.adresse||"", ort:a.ort||"",
-      satz:a.satz===""?"":a.satz, anfahrt:a.anfahrt===""?"":a.anfahrt, kd_nr:"", notiz:"", quelle:"app", geaendert:now() });
+    kdb.kunden.push({ id:uid(), name:a.kunde, ansprechpartner:a.ansprechpartner||"", telefon:a.telefon||"", email:L ? L.mail||"" : "", adresse:a.adresse||"", ort:L ? lOrt(L.von) : a.ort||"",
+      satz:a.satz===""?"":a.satz, anfahrt:a.anfahrt===""?"":a.anfahrt, kd_nr:L && L.kd_nr ? String(L.kd_nr) : "", notiz:"", quelle:"app", geaendert:now() });
     kdirty = true;
   }
   if(kdirty){ ls.set(LS.kunden, kdb); ls.set(LS.kdirty, true); }
@@ -641,7 +669,7 @@ const F = { datum:"f_datum", beginn:"f_beginn", mann:"f_mann", kunde:"f_kunde", 
 const NUMF = ["mann","satz","fahrzeuge","anfahrt","betrag","lohn"];
 
 function openEd(a, isNew){
-  editing = JSON.parse(JSON.stringify(a)); editing._new = !!isNew;
+  editing = JSON.parse(JSON.stringify(a)); editing._new = !!isNew; leadFill = null; $("#leadN").textContent = leads.length;
   $("#edTitle").textContent = isNew ? "Neuer Auftrag" : (a.kunde || "Auftrag");
   $("#edNr").textContent = `${a.nr || ""}${a.quelle==="claude" ? " · angelegt aus Rechnung/Arbeitsschein" : ""}`;
   Object.entries(F).forEach(([k,id]) => { $("#"+id).value = a[k] ?? ""; });
@@ -779,6 +807,7 @@ $("#calcBtn").addEventListener("click", () => { updateGeldHint(); const t = {...
 $("#ed").addEventListener("submit", e => {
   e.preventDefault(); readFields();
   if(!editing.kunde && !editing.notiz){ toast("Schreib wenigstens den Kunden drauf."); $("#f_kunde").focus(); return; }
+  if(editing.lead_id && kKey(editing.kunde) !== kKey(editing.lead_name)) leadLos();   // anderer Name eingetippt = nicht mehr dieser Lead
   const isNew = editing._new; delete editing._new; delete editing._auto;
   if(editing.status === "entwurf" && editing.kunde && editing.datum) editing.status = "offen";
   editing.geaendert = now();
@@ -795,9 +824,10 @@ $("#delBtn").addEventListener("click", () => {
 });
 
 /* Kunden-Auswahl */
-const kpop = $("#kpop"), kin = $("#f_kunde"); let kAct = -1, kShown = [];
-function closeK(){ kpop.classList.remove("open"); kin.setAttribute("aria-expanded","false"); kAct = -1; }
+const kpop = $("#kpop"), kin = $("#f_kunde"); let kAct = -1, kShown = [], leadMode = false;
+function closeK(){ leadMode = false; kpop.classList.remove("open"); kin.setAttribute("aria-expanded","false"); kAct = -1; }
 function openK(){
+  leadMode = false;
   const q = kin.value.trim().toLowerCase();
   const all = kundenListe();
   kShown = q ? all.filter(k => [k.name,k.ort,k.ansprechpartner].join(" ").toLowerCase().includes(q)) : all;
@@ -808,7 +838,43 @@ function openK(){
   kpop.classList.add("open"); kin.setAttribute("aria-expanded","true");
 }
 function setF(id, v){ if(v !== undefined && v !== null && v !== "") $("#"+id).value = v; }
+/* Lead-Auswahl */
+function openL(laedt){
+  leadMode = true; kAct = -1;
+  kpop.innerHTML = `<div class="kh">Leads auf Besichtigung${laedt ? " · wird aktualisiert…" : ""}</div>` + (leads.length
+    ? leads.map((l,i) => {
+        const z = live().find(a => a.lead_id === l.id && a.id !== editing.id), kv = lKv(l);
+        const d = /^\d{4}-\d\d-\d\d$/.test(l.datum||"") ? "Umzug " + l.datum.split("-").reverse().join(".") : "";
+        return `<button type="button" role="option" data-l="${i}"><b>${esc(l.name || "Ohne Namen")}</b><small>${esc([lWeg(l), d, kv ? eur(+kv.betrag||0) : ""].filter(Boolean).join(" · "))}</small>${z ? `<small style="color:var(--red)">Schon auf Zettel ${esc(z.nr)}</small>` : ""}</button>`;
+      }).join("")
+    : `<div class="kn">${laedt ? "Einen Moment…" : cfg.token ? "Gerade steht kein Lead auf „Besichtigung“. Stell den Status im Cockpit um, dann erscheint er hier." : "Erst mit GitHub verbinden (Zahnrad oben)."}</div>`);
+  kpop.classList.add("open");
+}
+let leadFill = null;   // was der Lead eingetragen hat, damit ein Wechsel nichts Falsches stehen lässt
+function leadLos(){ delete editing.lead_id; delete editing.lead_name; delete editing.kd_nr; }
+function leadZurueck(){
+  if(leadFill) Object.entries(leadFill).forEach(([id,[neu,alt]]) => { if($("#"+id).value === neu) $("#"+id).value = alt; });
+  leadFill = null; if(editing.lead_id) leadLos();
+}
+function pickL(l){
+  leadZurueck();
+  const kv = lKv(l), alt = {}, set = (id, v) => { const el = $("#"+id); alt[id] = el.value; el.value = v; alt[id] = [el.value, alt[id]]; };
+  set("f_kunde", l.name || ""); set("f_ansprech", ""); set("f_tel", l.tel || ""); set("f_adresse", lAdr(l.von)); set("f_ort", lWeg(l));
+  if(/^\d{4}-\d\d-\d\d$/.test(l.datum||"")) set("f_datum", l.datum);
+  ["f_satz","f_fzg","f_anfahrt"].forEach(id => set(id, ""));   // Privatkunde = Festpreis, kein Stundensatz
+  if(kv && +kv.betrag) set("f_betrag", String(+kv.betrag));
+  if(!$("#f_notiz").value.trim()) set("f_notiz", lNotiz(l));
+  leadFill = alt; editing.lead_id = l.id; editing.lead_name = l.name || ""; if(l.kd_nr) editing.kd_nr = String(l.kd_nr);
+  closeK(); kInfo(); updateGeldHint(); toast("Lead übernommen");
+}
+$("#leadBtn").addEventListener("click", async () => {
+  if(leadMode){ closeK(); return; }
+  openL(!!cfg.token); await loadLeads().catch(() => {});
+  if(leadMode && editing) openL(false);
+});
+document.addEventListener("click", e => { if(leadMode && !e.target.closest("#kpop,#leadBtn")) closeK(); });
 function pickK(k){
+  leadZurueck();
   kin.value = k.name;
   ["f_ansprech","f_tel","f_adresse"].forEach(id => $("#"+id).value = "");
   setF("f_ansprech", k.ansprechpartner); setF("f_tel", k.telefon); setF("f_adresse", k.adresse);
@@ -818,10 +884,11 @@ function pickK(k){
 }
 function kInfo(){
   const k = findKunde(kin.value); const box = $("#kinfo");
-  if(!k){ box.innerHTML = ""; return; }
+  const lt = editing && editing.lead_id && kKey(kin.value) === kKey(editing.lead_name) ? `<span class="ltag">Lead aus Besichtigung</span>` : "";
+  if(!k){ box.innerHTML = lt; return; }
   const tel = k.telefon ? `<a href="tel:${esc(k.telefon.replace(/[^\d+]/g,""))}">📞 ${esc(k.telefon)}</a>` : "";
   const mail = k.email ? `<a href="mailto:${esc(k.email)}">✉️ ${esc(k.email)}</a>` : "";
-  box.innerHTML = [tel, mail, k.kd_nr ? `<span>Kd-Nr. ${esc(k.kd_nr)}</span>` : "", k.notiz ? `<span>${esc(k.notiz)}</span>` : ""].filter(Boolean).join("");
+  box.innerHTML = [lt, tel, mail, k.kd_nr ? `<span>Kd-Nr. ${esc(k.kd_nr)}</span>` : "", k.notiz ? `<span>${esc(k.notiz)}</span>` : ""].filter(Boolean).join("");
 }
 kin.addEventListener("focus", openK);
 kin.addEventListener("click", openK);
@@ -834,8 +901,9 @@ kin.addEventListener("keydown", e => {
   else if(e.key === "Escape"){ e.stopPropagation(); closeK(); }
 });
 kpop.addEventListener("mousedown", e => e.preventDefault());
-kpop.addEventListener("click", e => { const b = e.target.closest("[data-i]"); if(b) pickK(kShown[+b.dataset.i]); });
-kin.addEventListener("blur", () => setTimeout(closeK, 150));
+kpop.addEventListener("click", e => { const l = e.target.closest("[data-l]"); if(l){ pickL(leads[+l.dataset.l]); return; }
+  const b = e.target.closest("[data-i]"); if(b) pickK(kShown[+b.dataset.i]); });
+kin.addEventListener("blur", () => setTimeout(() => { if(!leadMode) closeK(); }, 150));
 
 /* Alle Aufträge (Liste oben rechts) */
 function lohnMonat(arr){
