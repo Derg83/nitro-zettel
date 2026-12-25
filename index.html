@@ -313,6 +313,7 @@ select.f{appearance:none;-webkit-appearance:none}
         <div class="full"><button type="button" class="linkbtn" id="calcBtn">Aus Stunden berechnen</button></div>
       </div>
       <div class="hint" id="geldHint"></div>
+      <label class="check"><input type="checkbox" id="f_raus"> <span id="rausTxt">Rechnung ist rausgegangen</span></label>
       <label class="check"><input type="checkbox" id="f_bezahlt"> Geld ist eingegangen (bezahlt)</label>
       <div class="hint" id="reHint"></div>
     </fieldset>
@@ -390,6 +391,7 @@ let remoteSha = null;
 let kdb = ls.get(LS.kunden, { version:1, kunden:[] });
 let kdirty = ls.get(LS.kdirty, false);
 let leads = ls.get(LS.leads, []);
+let reMails = ls.get("nz_remails", { mails:{} });
 let filter = "aktiv";
 let editing = null;
 
@@ -440,6 +442,29 @@ function faelligAm(a){ return a.faellig || autoFaellig(a.re_datum); }
 function tageDrueber(a){   // >0 = so viele Tage überfällig
   if(a.bezahlt || a.status !== "abgerechnet") return 0; const f = faelligAm(a); if(!f) return 0;
   return Math.max(0, Math.round((new Date(isoTag(new Date())+"T12:00") - new Date(f+"T12:00"))/864e5));
+}
+/* Ist die Rechnung raus? Zählt: gesendete Rechnungsmail (data/rechnungsmails.json, füllt das Cockpit aus Gmail),
+   von Hand abgehakt (re_raus) oder schon bezahlt. */
+const RE_NR = /RE\d{4}-\d{3,}/i;
+function mailAm(a){   // Datum der Rechnungsmail (ISO) oder "". Korrigierte Rechnung zählt ab der Korrektur
+  if(!a.re_nr) return ""; const nr = a.re_nr.toUpperCase();
+  let l = Object.values(reMails.mails||{}).filter(m => (RE_NR.exec(m.betreff)||[""])[0].toUpperCase() === nr);
+  if(new Set(live().filter(x => (x.re_nr||"").toUpperCase() === nr).map(x => kKey(x.kunde))).size > 1){   // Nummer doppelt vergeben
+    const [, mo, t] = (a.datum||"").split("-"); l = l.filter(m => m.betreff.includes(`${t}.${mo}.`));
+  }
+  if(!l.length) return "";
+  const korr = l.filter(m => /korrigiert|korrektur/i.test(m.betreff));
+  return isoTag(new Date(korr.length ? Math.max(...korr.map(m => m.ts)) : Math.min(...l.map(m => m.ts))));
+}
+function rausAm(a){ return mailAm(a) || a.re_raus || ""; }
+function istRaus(a){ return !!(a.re_nr && (rausAm(a) || a.bezahlt)); }
+function mussRaus(a){ return a.status !== "entwurf" && !!a.datum && a.datum <= isoTag(new Date()) && !a.bezahlt && !istRaus(a); }
+function fehltFuerRe(a){   // was für die Rechnung noch fehlt
+  const ma = (a.gruppen||[]).flatMap(g => g.mitarbeiter||[]), f = [];
+  if(!a.kunde) f.push("Kunde"); if(!a.adresse) f.push("Rechnungsanschrift");
+  if((a.betrag === "" || a.betrag == null) && (!ma.length || ma.some(m => !m.beginn || !m.ende))) f.push("Uhrzeiten");
+  if(!a.re_nr) f.push("Rechnung"); else f.push("Versand");
+  return f;
 }
 /* Helferlohn: Stunden × Lohn, Inhaber zählen nicht mit */
 function lohnSatz(a){ return (a.lohn === "" || a.lohn == null) ? DEF.lohn : +a.lohn; }
@@ -506,6 +531,7 @@ async function sync(){
     }
     await syncKunden();
     await loadLeads().catch(() => {});
+    await loadReMails().catch(() => {});
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
     setSync(dirty || kdirty ? "err" : "ok", dirty || kdirty ? "Nicht gespeichert" : "Synchron " + t);
   }catch(e){
@@ -547,6 +573,10 @@ async function loadLeads(){
   leads = Object.values(d.leads || {}).filter(l => l && l.status === "besichtigung" && !l.geloescht)
     .sort((a,b) => (a.datum||"9").localeCompare(b.datum||"9"));
   ls.set(LS.leads, leads); $("#leadN").textContent = leads.length; return true;
+}
+async function loadReMails(){
+  const r = await gh("GET", null, "data/rechnungsmails.json"); if(r.status !== 200) return;
+  const d = JSON.parse(b64dec((await r.json()).content)); reMails = { mails:d.mails||{} }; ls.set("nz_remails", reMails); render();
 }
 const lOrt = o => { const t = ((o||{}).ort||"").trim(), m = /\d{5}\s+(.+)$/.exec(t); return m ? m[1] : t; };
 const lAdr = o => [(o||{}).str, (o||{}).ort].map(x => (x||"").trim().replace(/^keine .*angegeben$/i, "")).filter(Boolean).join(", ");
@@ -594,12 +624,12 @@ let saveT; function scheduleSync(){ dirty = true; ls.set(LS.dirty,true); ls.set(
 function counts(){
   const l = live(); const c = { aktiv:0, namen:0, alle:l.length };
   STATUS.forEach(([k]) => c[k] = 0);
-  l.forEach(a => { c[a.status||"offen"]++; if(a.status==="abgerechnet" && !a.bezahlt) c.geld=(c.geld||0)+1; if(tageDrueber(a)) c.ueber=(c.ueber||0)+1; if(a.status!=="abgerechnet") c.aktiv++; if(fehlendeNamen(a)) c.namen++; });
+  l.forEach(a => { c[a.status||"offen"]++; if(a.status==="abgerechnet" && !a.bezahlt) c.geld=(c.geld||0)+1; if(tageDrueber(a)) c.ueber=(c.ueber||0)+1; if(a.status!=="abgerechnet") c.aktiv++; if(mussRaus(a)) c.muss=(c.muss||0)+1; if(istRaus(a)) c.raus=(c.raus||0)+1; if(fehlendeNamen(a)) c.namen++; });
   return c;
 }
 function renderTabs(){
   const c = counts();
-  const tabs = [["aktiv","Aktuell"],["geld","Geld offen"],["ueber","Überfällig"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"],["namen","Namen fehlen"],["alle","Alle"]];
+  const tabs = [["aktiv","Aktuell"],["muss","Muss noch raus"],["raus","Rechnung raus"],["geld","Geld offen"],["ueber","Überfällig"],["offen","Offen"],["erledigt","Erledigt"],["abgerechnet","Abgerechnet"],["namen","Namen fehlen"],["alle","Alle"]];
   $("#tabs").innerHTML = tabs.map(([k,t]) => `<button class="tab" data-f="${k}" aria-pressed="${filter===k}">${t}<b>${c[k]||0}</b></button>`).join("");
 }
 function render(){
@@ -611,6 +641,8 @@ function render(){
     if(["offen","erledigt","abgerechnet","entwurf"].includes(filter) && (a.status||"offen")!==filter) return false;
     if(filter==="namen" && !fehlendeNamen(a)) return false;
     if(filter==="geld" && !(a.status==="abgerechnet" && !a.bezahlt)) return false;
+    if(filter==="muss" && !mussRaus(a)) return false;
+    if(filter==="raus" && !istRaus(a)) return false;
     if(filter==="ueber" && !tageDrueber(a)) return false;
     if(!q) return true;
     const hay = [a.kunde,a.ort,a.adresse,a.ansprechpartner,a.notiz,a.re_nr,a.nr,
@@ -620,7 +652,7 @@ function render(){
   l.sort((a,b) => (b.datum||"").localeCompare(a.datum||"") || (b.erstellt||"").localeCompare(a.erstellt||""));
   const board = $("#board");
   if(!l.length){
-    board.innerHTML = `<div class="empty">${live().length ? "Hier ist nichts." : "Noch kein Zettel.<br>Unten rechts geht’s los ✍︎"}</div>`;
+    board.innerHTML = `<div class="empty">${filter==="muss" && !q ? "Alle Rechnungen sind raus ✓" : live().length ? "Hier ist nichts." : "Noch kein Zettel.<br>Unten rechts geht’s los ✍︎"}</div>`;
     return;
   }
   const sumOf = arr => arr.reduce((s,a)=>s+geld(a),0);
@@ -637,7 +669,7 @@ function render(){
     const fehl = fehlendeNamen(a); const st = stunden(a);
     const mann = a.mann || (a.gruppen||[]).reduce((s,g)=>s+(g.mitarbeiter||[]).length,0);
     const namen = (a.gruppen||[]).flatMap(g=>(g.mitarbeiter||[]).map(x=>x.echtname).filter(Boolean));
-    html += `<button class="zettel ${a.status||"offen"}${(a.bezahlt||a.status==="abgerechnet"||(a.status==="erledigt"&&!a.re_nr))?" has-stamp":""}" style="--rot:${rot}deg" data-id="${esc(a.id)}">
+    html += `<button class="zettel ${a.status||"offen"}${(a.bezahlt||a.status==="abgerechnet"||mussRaus(a)||(a.status==="erledigt"&&!a.re_nr))?" has-stamp":""}" style="--rot:${rot}deg" data-id="${esc(a.id)}">
       <div class="z-date">${d ? `${WT[d.getDay()]}, ${d.getDate()}.${d.getMonth()+1}.` : "—"} ${a.beginn ? `<span>${esc(a.beginn)} Uhr</span>` : ""}</div>
       <div class="z-kunde">${esc(a.kunde) || "<i>Kunde fehlt</i>"}</div>
       <div class="z-ort">${esc(a.ort || a.adresse || "")}</div>
@@ -647,11 +679,13 @@ function render(){
         ${(() => { const fz = fahrer(a); return fz.length && !stdBlock(a) ? `<span class="chip">🚐 ${esc(fz.join(", "))}</span>` : ""; })()}
         ${geld(a) ? `<span class="chip geld${a.bezahlt?" ok":""}">${eur(geld(a))}${a.bezahlt?" ✓":""}</span>` : ""}
         ${a.re_nr ? `<span class="chip re">${esc(a.re_nr)}</span>` : ""}
+        ${rausAm(a) ? `<span class="chip geld ok">raus ${kurzTag(rausAm(a))}</span>` : ""}
+        ${mussRaus(a) ? `<span class="chip warn">fehlt: ${esc(fehltFuerRe(a).join(", "))}</span>` : ""}
         ${a.status==="abgerechnet" && !a.bezahlt && faelligAm(a) ? `<span class="chip${tageDrueber(a)?" warn":""}">fällig ${kurzTag(faelligAm(a))}</span>` : ""}
         ${lohnSumme(a) ? `<span class="chip">Lohn ${eur(lohnSumme(a))}</span>` : ""}
         ${fehl ? `<span class="chip warn">${fehl>1 ? fehl+" Namen fehlen" : "1 Name fehlt"}</span>` : ""}
       </div>
-      ${a.bezahlt ? `<div class="stamp green">BEZAHLT</div>` : a.status==="abgerechnet" ? (tageDrueber(a) ? `<div class="stamp voll">${tageDrueber(a)} ${tageDrueber(a)===1?"TAG":"TAGE"} ÜBERFÄLLIG</div>` : `<div class="stamp">GELD OFFEN</div>`) : (a.status==="erledigt" && !a.re_nr ? `<div class="stamp">RECHNUNG FEHLT</div>` : "")}
+      ${a.bezahlt ? `<div class="stamp green">BEZAHLT</div>` : mussRaus(a) ? `<div class="stamp voll">${a.re_nr ? "MUSS NOCH RAUS" : "RECHNUNG FEHLT"}</div>` : a.status==="abgerechnet" ? (tageDrueber(a) ? `<div class="stamp voll">${tageDrueber(a)} ${tageDrueber(a)===1?"TAG":"TAGE"} ÜBERFÄLLIG</div>` : `<div class="stamp">GELD OFFEN</div>`) : (a.status==="erledigt" && !a.re_nr ? `<div class="stamp">RECHNUNG FEHLT</div>` : "")}
     </button>`;
   });
   board.innerHTML = html;
@@ -674,6 +708,8 @@ function openEd(a, isNew){
   $("#edNr").textContent = `${a.nr || ""}${a.quelle==="claude" ? " · angelegt aus Rechnung/Arbeitsschein" : ""}`;
   Object.entries(F).forEach(([k,id]) => { $("#"+id).value = a[k] ?? ""; });
   $("#f_faellig").value = faelligAm(a);
+  { const m = mailAm(a); $("#f_raus").checked = !!rausAm(a); $("#f_raus").disabled = !!m;
+    $("#rausTxt").textContent = m ? `Rechnung ist raus, Mail vom ${kurzTag(m)}` : a.re_raus ? `Rechnung ist raus seit ${kurzTag(a.re_raus)}` : "Rechnung ist rausgegangen"; }
   $("#f_bezahlt").checked = !!a.bezahlt; updateGeldHint(); kInfo(); closeK();
   $("#delBtn").style.display = isNew ? "none" : "";
   $("#reHint").textContent = a.re_nr ? `Arbeitsschein ${a.as_nr || a.re_nr.replace("RE","AS")} gehört dazu.` : "Wird von Claude eingetragen, sobald Rechnung + Arbeitsschein erstellt sind.";
@@ -688,6 +724,7 @@ function renderStatus(){
 function readFields(){
   Object.entries(F).forEach(([k,id]) => { const v = $("#"+id).value; editing[k] = NUMF.includes(k) ? (v===""? "" : +v) : v.trim(); });
   editing.bezahlt = $("#f_bezahlt").checked;
+  if(!$("#f_raus").disabled){ if($("#f_raus").checked) editing.re_raus = editing.re_raus || isoTag(new Date()); else delete editing.re_raus; }
   const fv = $("#f_faellig").value; editing.faellig = fv === autoFaellig(editing.re_datum) ? "" : fv;
 }
 function renderGruppen(){
@@ -928,7 +965,7 @@ function renderAll(){
     const d = a.datum ? new Date(a.datum+"T12:00") : null;
     const st = a.status || "offen";
     const tag = a.bezahlt ? `<small class="ok">bezahlt ✓</small>` : st==="abgerechnet" ? `<small class="off">${tageDrueber(a) ? "überfällig" : "Geld offen"}</small>` : `<small class="n">${esc(ST[st]||st)}</small>`;
-    const sub = [a.nr, a.re_nr, a.ort || a.adresse].filter(Boolean).map(esc).join(" · ");
+    const sub = [a.nr, a.re_nr, mussRaus(a) ? "muss noch raus" : rausAm(a) ? "raus " + kurzTag(rausAm(a)) : "", a.ort || a.adresse].filter(Boolean).map(esc).join(" · ");
     html += `<button type="button" class="li ${st}" data-id="${esc(a.id)}">
       <span class="ld">${d ? `${WT[d.getDay()]} ${d.getDate()}.${d.getMonth()+1}.` : "—"}</span>
       <span class="lk">${esc(a.kunde) || "<i>Kunde fehlt</i>"}</span>
